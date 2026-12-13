@@ -74,6 +74,7 @@ The HTML comes from `newsletter/layout.html` plus one partial per block type
 ```bash
 npm run build                                                # writes dist/newsletter-cards.json
 npm run newsletter:build -- newsletters/<issue>.mjs          # -> newsletters/out/<issue>.html
+npm run newsletter:check -- newsletters/<issue>.mjs          # CI checks, no Resend key
 npm run newsletter:send -- newsletters/<issue>.mjs                       # checks only, sends nothing
 npm run newsletter:send -- newsletters/<issue>.mjs --send                # test send to the preview audience
 npm run newsletter:send -- newsletters/<issue>.mjs --production          # production checks, sends nothing
@@ -132,6 +133,30 @@ Resend fills the footer's `{{{RESEND_UNSUBSCRIBE_URL}}}` per recipient and adds 
 `List-Unsubscribe` header. Unsubscribing applies to the contact, not the audience,
 so use a dedicated test address in the preview audience: clicking unsubscribe in a
 test also removes that address from the real list.
+
+### CI/CD
+
+`.github/workflows/newsletter.yml` runs on a push that adds or changes
+`newsletters/*.mjs` (not `_` files), or by hand with an issue path.
+
+- **Every run:** the full CI (`ci.yml`), then `npm run newsletter:check` per issue.
+  The check needs no Resend key. Site URLs are looked up in `dist/`, so it works
+  before the posts are deployed. The rendered HTML is attached to the run.
+- **`test`:** checks only. Nothing is sent.
+- **`main`:** after the checks, a test send to the preview audience, waiting up to
+  30 minutes for Cloudflare Pages to serve the images and links. Then the production
+  send, which waits for a reviewer to approve the `newsletter-production`
+  environment. Check the test email before approving.
+
+The send guards above still apply. In CI, the environment approval replaces the
+typed confirmation (`--yes`, refused outside GitHub Actions and, with
+`--production`, outside `main`). `--skip-if-sent` turns a re-run on an issue that
+already went to production into a no-op. A by-hand run sends only from `main` and
+only with `deliver` ticked.
+
+Setup: environments `newsletter-preview` and `newsletter-production`, each with the
+secret `RESEND_BROADCAST_API_KEY` (a sending key, not the CI test key).
+`newsletter-production` has a required reviewer and only allows `main`.
 
 ### Validation
 

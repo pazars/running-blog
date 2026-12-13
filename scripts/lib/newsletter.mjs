@@ -23,8 +23,9 @@
 // The output keeps {{{RESEND_UNSUBSCRIBE_URL}}} for Resend to fill per recipient
 // when the issue is sent as a Broadcast.
 
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -211,6 +212,86 @@ export function urlsIn(html) {
     images: [...new Set(grab(/<img[^>]*\ssrc="(https?:[^"]+)"/g))],
     links: [...new Set(grab(/<a[^>]*\shref="(https?:[^"]+)"/g))],
   };
+}
+
+/**
+ * Identifies exactly what subscribers would see. JSON keeps the fields apart, so
+ * moving text between them changes the hash. Production sends require a sent test
+ * with the same hash, so this must stay stable.
+ */
+export function contentHash({ subject, preheader, html }) {
+  return createHash("sha256").update(JSON.stringify([subject, preheader, html])).digest("hex").slice(0, 12);
+}
+
+/** Origin of the site the cards link to (Astro.site at build time). */
+export function siteOrigin() {
+  const [first] = loadCards().values();
+  if (!first) throw new Error("dist/newsletter-cards.json has no posts.");
+  return new URL(first.url).origin;
+}
+
+const URL_TIMEOUT_MS = 15_000;
+
+// Map a site URL to the file Cloudflare Pages would serve from dist/, or null.
+function distFile(url, distDir) {
+  const path = decodeURIComponent(new URL(url).pathname);
+  const candidates = path.endsWith("/")
+    ? [`${path}index.html`]
+    : [path, `${path}.html`, `${path}/index.html`];
+  for (const candidate of candidates) {
+    const file = resolve(distDir, `.${candidate}`);
+    // Never look outside dist/, whatever the URL says.
+    if (file !== distDir && !file.startsWith(`${distDir}${sep}`)) return null;
+    if (existsSync(file) && statSync(file).isFile()) return file;
+  }
+  return null;
+}
+
+const IMAGE_EXT = /\.(jpe?g|png|gif|webp|avif)$/i;
+
+/**
+ * Check every image and link in the email. Images need a 200 with an image/*
+ * content type, links a 200.
+ *
+ * With `local: { origin, distDir }`, URLs on `origin` are looked up in the build
+ * output instead of fetched. That checks a branch whose posts aren't deployed yet.
+ */
+export async function checkUrls(html, { local } = {}) {
+  const { images, links } = urlsIn(html);
+  const broken = [];
+  let imageBytes = 0;
+  let loadedImages = 0;
+  for (const url of [...images, ...links]) {
+    const isImage = images.includes(url);
+    if (local && new URL(url).origin === local.origin) {
+      const file = distFile(url, local.distDir);
+      if (!file) broken.push(`404 ${url} (not in the build output)`);
+      else if (isImage && !IMAGE_EXT.test(file)) broken.push(`${url} (not an image: ${file})`);
+      else if (isImage) {
+        imageBytes += statSync(file).size;
+        loadedImages += 1;
+      }
+      continue;
+    }
+    try {
+      // GET, not HEAD: some hosts answer HEAD differently. Body is discarded.
+      const res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(URL_TIMEOUT_MS) });
+      const body = await res.arrayBuffer();
+      const type = res.headers.get("content-type") ?? "";
+      if (!res.ok) broken.push(`${res.status} ${url}`);
+      // A 200 can still be wrong: Cloudflare Access (protected preview deployments)
+      // redirects to an HTML login page, which a mail client can't get past.
+      else if (isImage && !type.startsWith("image/")) {
+        broken.push(`${res.status} ${url} (got ${type || "no content-type"}, not an image${res.redirected ? `; redirected to ${res.url}` : ""})`);
+      } else if (isImage) {
+        imageBytes += body.byteLength;
+        loadedImages += 1;
+      }
+    } catch (e) {
+      broken.push(`ERR ${url} (${e.name === "TimeoutError" ? `no answer in ${URL_TIMEOUT_MS / 1000}s` : e.message})`);
+    }
+  }
+  return { images, links, broken, imageBytes, loadedImages };
 }
 
 /**

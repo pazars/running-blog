@@ -8,10 +8,13 @@ on:
     branches: [main]
   push:
     branches: [main]
+  # newsletter.yml runs this first, so no issue is sent from a red build.
+  workflow_call:
 
-# Cancel superseded runs for the same branch/PR.
+# Cancel superseded runs for the same branch/PR. github.workflow is the caller's name
+# when called, so the newsletter's copy never cancels (or is cancelled by) this one.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
