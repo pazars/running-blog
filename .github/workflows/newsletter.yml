@@ -1,0 +1,178 @@
+name: Newsletter
+
+# Checks and delivers newsletter issues (newsletters/*.mjs). See emails/README.md.
+#
+#   every run      -> the full CI (ci.yml: build, type checks, tests) runs first, and
+#                     nothing is sent unless it passes.
+#   push to test   -> check each added or changed issue against this branch's build.
+#                     Nothing is sent: the branch's posts aren't on production yet, so
+#                     their images and links can't work in a mail client.
+#   push to main   -> check, then wait for Cloudflare Pages to deploy (the email's
+#                     images and links answer on production), then send a TEST to the
+#                     preview audience, then, after a required reviewer approves the
+#                     `newsletter-production` environment, send to subscribers.
+#   manual run     -> same, for one named issue; delivery only from main and only
+#                     with `deliver` ticked.
+#
+# Guards live in scripts/send-newsletter.mjs and still apply in CI: production needs a
+# sent test of the same content hash and refuses a second production send. The
+# environment approval stands in for the typed confirmation (`--yes` is CI-only).
+# `--skip-if-sent` makes re-runs on an issue that already went out a no-op.
+#
+# Setup (once): environments `newsletter-preview` and `newsletter-production`, each
+# with secret RESEND_BROADCAST_API_KEY (a full-access Resend key, not the CI test
+# key). `newsletter-production` needs a required reviewer and the deployment branch
+# rule `main`.
+
+on:
+  push:
+    branches: [test, main]
+    paths: ["newsletters/*.mjs"]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Issue file, e.g. newsletters/002_2027-season-prep.mjs"
+        required: true
+        type: string
+      deliver:
+        description: "Send it (main only): test to the preview audience, then production after approval"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Never cancel a run that may be sending; queue the next one instead.
+concurrency:
+  group: newsletter-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      issues: ${{ steps.list.outputs.issues }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Added or modified issues only. Renames and deletions are left out on purpose:
+      # the "already sent" guard keys on the file name, so a renamed issue would look new.
+      - id: list
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_ISSUE: ${{ inputs.issue }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            if [ ! -f "$INPUT_ISSUE" ]; then echo "::error::No such file: $INPUT_ISSUE"; exit 1; fi
+            files="$INPUT_ISSUE"
+          else
+            # A new branch has no "before"; compare with main instead.
+            if [[ "$BEFORE" =~ ^0+$ ]] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+              BEFORE=$(git merge-base origin/main "$GITHUB_SHA")
+            fi
+            files=$(git diff --name-only --diff-filter=AM "$BEFORE" "$GITHUB_SHA" -- 'newsletters/*.mjs' \
+              | grep -v '^newsletters/_' || true)
+          fi
+          issues=$(printf '%s\n' "$files" | jq -R -s -c \
+            'split("\n") | map(select(length > 0)) | map({file: ., name: (split("/") | last | sub("\\.mjs$"; ""))})')
+          echo "issues=$issues" >> "$GITHUB_OUTPUT"
+          echo "Issues: $issues"
+
+  check:
+    needs: detect
+    if: needs.detect.outputs.issues != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        issue: ${{ fromJSON(needs.detect.outputs.issues) }}
+    name: check ${{ matrix.issue.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      # Emits dist/newsletter-cards.json and the email-sized card images.
+      - run: npm run build
+      - run: npm run newsletter:check -- "$ISSUE"
+        env:
+          ISSUE: ${{ matrix.issue.file }}
+
+      # The rendered email to look at, plus the cards it was built from. The send jobs
+      # reuse these cards, so the test and production sends render byte-identical HTML.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: newsletter-${{ matrix.issue.name }}
+          path: |
+            newsletters/out/${{ matrix.issue.name }}.html
+            dist/newsletter-cards.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  test-send:
+    needs: [ci, detect, check]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || inputs.deliver)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: newsletter-preview
+    strategy:
+      fail-fast: false
+      matrix:
+        issue: ${{ fromJSON(needs.detect.outputs.issues) }}
+    name: test send ${{ matrix.issue.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: newsletter-${{ matrix.issue.name }}
+      # --wait: Cloudflare Pages builds main on its own; poll until the card images
+      # and post links answer on production (up to 30 minutes).
+      - run: npm run newsletter:send -- "$ISSUE" --send --yes --skip-if-sent --wait=1800
+        env:
+          ISSUE: ${{ matrix.issue.file }}
+          RESEND_API_KEY: ${{ secrets.RESEND_BROADCAST_API_KEY }}
+
+  production-send:
+    needs: [detect, test-send]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Required reviewer: check the test email in the inbox, then approve.
+    environment: newsletter-production
+    strategy:
+      fail-fast: false
+      matrix:
+        issue: ${{ fromJSON(needs.detect.outputs.issues) }}
+    name: production send ${{ matrix.issue.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: newsletter-${{ matrix.issue.name }}
+      - run: npm run newsletter:send -- "$ISSUE" --production --send --yes --skip-if-sent
+        env:
+          ISSUE: ${{ matrix.issue.file }}
+          RESEND_API_KEY: ${{ secrets.RESEND_BROADCAST_API_KEY }}

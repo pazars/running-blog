@@ -17,6 +17,15 @@
 //                            the same /_astro/ files. Mail clients can't log in, so
 //                            an Access-protected Pages preview can't be used here.
 //                            Not allowed with --production.
+//   --wait=<seconds>         retry the image and link checks every 20s for up to this
+//                            long. CI uses it to wait for Cloudflare Pages to deploy.
+//   --skip-if-sent           exit 0 without doing anything if the issue already went
+//                            to production, so re-running CI on an old issue is a no-op.
+//   --yes                    CI only (GITHUB_ACTIONS=true): skip the typed confirmation.
+//                            With --production it also requires GITHUB_REF=refs/heads/main.
+//                            The workflow puts that job behind a GitHub environment with
+//                            a required reviewer, which stands in for the typed count.
+//                            Every other guard below still applies.
 //
 // Guards, both targets: both audience ids must be UUIDs and differ, Resend must
 // report the intended audience on the created draft, and you must pass --send AND
@@ -36,16 +45,15 @@
 // RESEND_API_KEY comes from the environment or .dev.vars; RESEND_FROM from the
 // target's wrangler.toml table.
 
-import { createHash } from "node:crypto";
 import { basename, extname, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Resend } from "resend";
 import { loadEnvFile, wranglerTable } from "./lib/env.mjs";
-import { buildIssue, parseCli, root, urlsIn } from "./lib/newsletter.mjs";
+import { buildIssue, checkUrls, contentHash, parseCli, root } from "./lib/newsletter.mjs";
 
 const USAGE =
-  "npm run newsletter:send -- newsletters/<issue>.mjs [--send] [--production] [--asset-origin=https://...]";
-const URL_TIMEOUT_MS = 15_000;
+  "npm run newsletter:send -- newsletters/<issue>.mjs [--send] [--production] [--asset-origin=https://...] [--wait=<seconds>] [--skip-if-sent] [--yes]";
+const WAIT_STEP_MS = 20_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const bail = (msg, detail) => {
@@ -61,6 +69,9 @@ try {
       send: { type: "boolean" },
       production: { type: "boolean" },
       "asset-origin": { type: "string" },
+      wait: { type: "string" },
+      "skip-if-sent": { type: "boolean" },
+      yes: { type: "boolean" },
     },
     USAGE,
   );
@@ -72,6 +83,14 @@ const production = cli.production === true;
 // Production images must come from production itself: that is what subscribers load.
 if (production && cli["asset-origin"] !== undefined) {
   bail("--asset-origin can't be used with --production: deploy the site first.");
+}
+const waitSeconds = cli.wait === undefined ? 0 : Number(cli.wait);
+if (!Number.isInteger(waitSeconds) || waitSeconds < 0) bail(`--wait must be a whole number of seconds, got "${cli.wait}".`);
+// --yes replaces a human typing the confirmation, so it is refused outside CI.
+const yes = cli.yes === true;
+if (yes && process.env.GITHUB_ACTIONS !== "true") bail("--yes only works in GitHub Actions. Confirm by typing instead.");
+if (yes && production && process.env.GITHUB_REF !== "refs/heads/main") {
+  bail(`--yes --production only runs from main, not ${process.env.GITHUB_REF ?? "an unknown ref"}.`);
 }
 
 // --- target audience ----------------------------------------------------------------
@@ -112,43 +131,52 @@ try {
 const { html, subject, preheader, issuePath } = issue;
 if (!html.includes("{{{RESEND_UNSUBSCRIBE_URL}}}")) bail("The rendered email has no unsubscribe link.");
 const issueName = basename(issuePath, extname(issuePath));
-// Identifies exactly what subscribers would see. JSON keeps the fields apart, so
-// moving text between them changes the hash.
-const contentHash = createHash("sha256")
-  .update(JSON.stringify([subject, preheader, html]))
-  .digest("hex")
-  .slice(0, 12);
+const hash = contentHash(issue);
 
-const { images, links } = urlsIn(html);
-let imageBytes = 0;
-let loadedImages = 0;
-const broken = [];
-for (const url of [...images, ...links]) {
-  try {
-    // GET, not HEAD: some hosts answer HEAD differently. Body is discarded.
-    const res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(URL_TIMEOUT_MS) });
-    const body = await res.arrayBuffer();
-    const type = res.headers.get("content-type") ?? "";
-    if (!res.ok) broken.push(`${res.status} ${url}`);
-    // A 200 can still be wrong: Cloudflare Access (protected preview deployments)
-    // redirects to an HTML login page, which a mail client can't get past.
-    else if (images.includes(url) && !type.startsWith("image/")) {
-      broken.push(`${res.status} ${url} (got ${type || "no content-type"}, not an image${res.redirected ? `; redirected to ${res.url}` : ""})`);
-    } else if (images.includes(url)) {
-      imageBytes += body.byteLength;
-      loadedImages += 1;
-    }
-  } catch (e) {
-    broken.push(`ERR ${url} (${e.name === "TimeoutError" ? `no answer in ${URL_TIMEOUT_MS / 1000}s` : e.message})`);
+// --- earlier broadcasts -------------------------------------------------------------
+
+// Broadcast names are `<TEST|PROD> <issue> <content hash> <ISO time>`.
+async function listBroadcasts() {
+  const all = [];
+  let cursor;
+  do {
+    const page = await resend.broadcasts.list({ limit: 100, ...(cursor && { after: cursor }) });
+    if (page.error) bail("Could not list broadcasts", page.error);
+    const rows = page.data?.data ?? [];
+    all.push(...rows);
+    cursor = page.data?.has_more ? rows.at(-1)?.id : undefined;
+  } while (cursor);
+  return all;
+}
+const targets = (b, id) => [b.segment_id, b.audience_id].filter(Boolean).includes(id);
+const productionSends = (broadcasts) =>
+  broadcasts.filter((b) => (b.name ?? "").startsWith(`PROD ${issueName} `) && b.status !== "draft");
+
+if (cli["skip-if-sent"]) {
+  const earlier = productionSends(await listBroadcasts());
+  if (earlier.length) {
+    console.log(`${issueName} already went to production (${earlier.map((b) => b.name).join(", ")}). Nothing to do.`);
+    process.exit(0);
   }
 }
+
+// --- check URLs ---------------------------------------------------------------------
+
+const deadline = Date.now() + waitSeconds * 1000;
+let checked = await checkUrls(html);
+while (checked.broken.length && Date.now() + WAIT_STEP_MS <= deadline) {
+  console.log(`Waiting for ${checked.broken.length} URL(s), e.g. ${checked.broken[0]}`);
+  await new Promise((r) => setTimeout(r, WAIT_STEP_MS));
+  checked = await checkUrls(html);
+}
+const { images, links, broken, imageBytes, loadedImages } = checked;
 
 const htmlKb = Buffer.byteLength(html) / 1024;
 console.log(`Issue:     ${cli.issue}`);
 console.log(`Subject:   ${subject}`);
 console.log(`Preheader: ${preheader || "(none)"}`);
 console.log(`From:      ${from}`);
-console.log(`Content:   ${contentHash}`);
+console.log(`Content:   ${hash}`);
 console.log(`Weight:    ${htmlKb.toFixed(1)} KB HTML + ${(imageBytes / 1024).toFixed(0)} KB in ${loadedImages} loaded image(s)`);
 // Gmail truncates messages whose HTML exceeds ~102 KB behind a "View entire message" link.
 if (htmlKb > 90) console.warn("Warning: HTML is close to Gmail's ~102 KB clipping limit.");
@@ -194,26 +222,9 @@ if (recipients.length === 0) {
 
 // --- production: earlier broadcasts -------------------------------------------------
 
-// Broadcast names are `<TEST|PROD> <issue> <content hash> <ISO time>`.
-async function listBroadcasts() {
-  const all = [];
-  let cursor;
-  do {
-    const page = await resend.broadcasts.list({ limit: 100, ...(cursor && { after: cursor }) });
-    if (page.error) bail("Could not list broadcasts", page.error);
-    const rows = page.data?.data ?? [];
-    all.push(...rows);
-    cursor = page.data?.has_more ? rows.at(-1)?.id : undefined;
-  } while (cursor);
-  return all;
-}
-const targets = (b, id) => [b.segment_id, b.audience_id].filter(Boolean).includes(id);
-
 if (production) {
   const broadcasts = await listBroadcasts();
-  const earlier = broadcasts.filter(
-    (b) => (b.name ?? "").startsWith(`PROD ${issueName} `) && b.status !== "draft",
-  );
+  const earlier = productionSends(broadcasts);
   if (earlier.length) {
     bail(
       `\n${issueName} already went to production:\n  ` +
@@ -222,13 +233,13 @@ if (production) {
   }
   const tested = broadcasts.find(
     (b) =>
-      (b.name ?? "").startsWith(`TEST ${issueName} ${contentHash} `) &&
+      (b.name ?? "").startsWith(`TEST ${issueName} ${hash} `) &&
       b.status === "sent" &&
       targets(b, previewAudienceId),
   );
   if (!tested) {
     bail(
-      `\nNo test of this exact content (${contentHash}) was sent to the preview audience. ` +
+      `\nNo test of this exact content (${hash}) was sent to the preview audience. ` +
         `Send one first:\n  npm run newsletter:send -- ${cli.issue} --send`,
     );
   }
@@ -243,9 +254,12 @@ if (!send) {
   process.exit(0);
 }
 
-const rl = createInterface({ input: process.stdin, output: process.stdout });
+const rl = yes ? null : createInterface({ input: process.stdin, output: process.stdout });
 let confirmed;
-if (production) {
+if (yes) {
+  console.log(`\n--yes: sending to the ${target.toLowerCase()} audience without a typed confirmation.`);
+  confirmed = true;
+} else if (production) {
   console.log(`\nThis sends "${subject}" to ${recipients.length} subscriber(s). It can't be undone.`);
   const answer = (await rl.question("Type the number of subscribers to send: ")).trim();
   confirmed = answer === String(recipients.length);
@@ -257,12 +271,12 @@ if (production) {
   const answer = (await rl.question('Type "send" to send this test to the PREVIEW audience: ')).trim();
   confirmed = answer === "send";
 }
-rl.close();
+rl?.close();
 if (!confirmed) bail("Not sent.");
 
 // --- create draft, verify, send ---------------------------------------------------
 
-const name = `${production ? "PROD" : "TEST"} ${issueName} ${contentHash} ${new Date().toISOString()}`;
+const name = `${production ? "PROD" : "TEST"} ${issueName} ${hash} ${new Date().toISOString()}`;
 const created = await resend.broadcasts.create({
   name,
   audienceId,
