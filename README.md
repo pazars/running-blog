@@ -3,7 +3,7 @@
 Personal blog and portfolio. Static Astro site on Cloudflare Pages, with a few
 Pages Functions for view counts (D1) and the newsletter (Resend).
 
-Requires Node 22.12+ (`.nvmrc`).
+Requires Node 22.23.4+ (`.nvmrc`).
 
 ```bash
 npm install
