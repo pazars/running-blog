@@ -19,6 +19,10 @@
 //                            Not allowed with --production.
 //   --wait=<seconds>         retry the image and link checks every 20s for up to this
 //                            long. CI uses it to wait for Cloudflare Pages to deploy.
+//   --unreleased             the issue's posts aren't on production yet (a test from the
+//                            test branch): links to the site are looked up in dist/
+//                            instead of fetched. Images are still fetched, so pair it
+//                            with --asset-origin. Not allowed with --production.
 //   --skip-if-sent           exit 0 without doing anything if the issue already went
 //                            to production, so re-running CI on an old issue is a no-op.
 //   --yes                    CI only (GITHUB_ACTIONS=true): skip the typed confirmation.
@@ -45,14 +49,14 @@
 // RESEND_API_KEY comes from the environment or .dev.vars; RESEND_FROM from the
 // target's wrangler.toml table.
 
-import { basename, extname, resolve } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Resend } from "resend";
 import { loadEnvFile, wranglerTable } from "./lib/env.mjs";
-import { buildIssue, checkUrls, contentHash, parseCli, root } from "./lib/newsletter.mjs";
+import { buildIssue, checkUrls, contentHash, parseCli, root, siteOrigin } from "./lib/newsletter.mjs";
 
 const USAGE =
-  "npm run newsletter:send -- newsletters/<issue>.mjs [--send] [--production] [--asset-origin=https://...] [--wait=<seconds>] [--skip-if-sent] [--yes]";
+  "npm run newsletter:send -- newsletters/<issue>.mjs [--send] [--production] [--asset-origin=https://...] [--wait=<seconds>] [--unreleased] [--skip-if-sent] [--yes]";
 const WAIT_STEP_MS = 20_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -70,6 +74,7 @@ try {
       production: { type: "boolean" },
       "asset-origin": { type: "string" },
       wait: { type: "string" },
+      unreleased: { type: "boolean" },
       "skip-if-sent": { type: "boolean" },
       yes: { type: "boolean" },
     },
@@ -84,6 +89,9 @@ const production = cli.production === true;
 if (production && cli["asset-origin"] !== undefined) {
   bail("--asset-origin can't be used with --production: deploy the site first.");
 }
+// Subscribers click real links, so production checks them on production.
+const unreleased = cli.unreleased === true;
+if (production && unreleased) bail("--unreleased can't be used with --production: deploy the site first.");
 const waitSeconds = cli.wait === undefined ? 0 : Number(cli.wait);
 if (!Number.isInteger(waitSeconds) || waitSeconds < 0) bail(`--wait must be a whole number of seconds, got "${cli.wait}".`);
 // --yes replaces a human typing the confirmation, so it is refused outside CI.
@@ -163,11 +171,19 @@ if (cli["skip-if-sent"]) {
 // --- check URLs ---------------------------------------------------------------------
 
 const deadline = Date.now() + waitSeconds * 1000;
-let checked = await checkUrls(html);
+let urlOptions = {};
+if (unreleased) {
+  try {
+    urlOptions = { local: { origin: siteOrigin(), distDir: join(root, "dist") } };
+  } catch (e) {
+    bail(e.message);
+  }
+}
+let checked = await checkUrls(html, urlOptions);
 while (checked.broken.length && Date.now() + WAIT_STEP_MS <= deadline) {
   console.log(`Waiting for ${checked.broken.length} URL(s), e.g. ${checked.broken[0]}`);
   await new Promise((r) => setTimeout(r, WAIT_STEP_MS));
-  checked = await checkUrls(html);
+  checked = await checkUrls(html, urlOptions);
 }
 const { images, links, broken, imageBytes, loadedImages } = checked;
 
@@ -180,6 +196,7 @@ console.log(`Content:   ${hash}`);
 console.log(`Weight:    ${htmlKb.toFixed(1)} KB HTML + ${(imageBytes / 1024).toFixed(0)} KB in ${loadedImages} loaded image(s)`);
 // Gmail truncates messages whose HTML exceeds ~102 KB behind a "View entire message" link.
 if (htmlKb > 90) console.warn("Warning: HTML is close to Gmail's ~102 KB clipping limit.");
+if (unreleased) console.log("Links:     site links checked against dist/ (--unreleased); they work once the posts are on production");
 console.log(`Checked:   ${images.length} image(s) + ${links.length} link(s)${broken.length ? `, ${broken.length} BROKEN` : ", all OK"}`);
 
 // --- recipients (listed even when URLs are broken, so a dry run shows everything) ----
