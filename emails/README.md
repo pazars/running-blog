@@ -150,6 +150,10 @@ test also removes that address from the real list.
   (`--unreleased`) and only work once the posts are on production. This test
   doesn't count for the production guard, because its image URLs give it a
   different content hash.
+  Placeholder copy (`TODO`, lorem-ipsum) only warns here, so a draft can get a
+  test email. To try the pipeline without a real issue, run the workflow by hand on
+  `test` with `newsletters/_example.mjs` and `deliver` ticked.
+- **Placeholders on `main`:** the check fails, so neither send runs.
 - **`main`:** after the checks, a test send to the preview audience, waiting up to
   30 minutes for Cloudflare Pages to serve the images and links. Then the production
   send, which waits for a reviewer to approve the `newsletter-production`

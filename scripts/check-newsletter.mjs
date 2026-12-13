@@ -2,7 +2,10 @@
 // CI runs it on every push that adds or changes an issue (.github/workflows/newsletter.yml).
 //
 //   npm run build
-//   npm run newsletter:check -- newsletters/<issue>.mjs
+//   npm run newsletter:check -- newsletters/<issue>.mjs [--allow-placeholders]
+//
+// --allow-placeholders turns the placeholder-copy errors into warnings. CI passes it
+// on the test branch only, so a draft can get a test email; main still refuses.
 //
 // It fails on:
 //   - anything buildIssue() rejects: unknown post slug, bad block, unfilled slot,
@@ -24,7 +27,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, extname, join } from "node:path";
 import { buildIssue, checkUrls, contentHash, parseCli, root, siteOrigin } from "./lib/newsletter.mjs";
 
-const USAGE = "npm run newsletter:check -- newsletters/<issue>.mjs";
+const USAGE = "npm run newsletter:check -- newsletters/<issue>.mjs [--allow-placeholders]";
 const GMAIL_CLIP_KB = 102;
 const WARN_KB = 90;
 
@@ -33,14 +36,15 @@ const warnings = [];
 let report = [];
 
 try {
-  const cli = parseCli(process.argv.slice(2), {}, USAGE);
+  const cli = parseCli(process.argv.slice(2), { "allow-placeholders": { type: "boolean" } }, USAGE);
+  const placeholder = cli["allow-placeholders"] ? warnings : problems;
   const issue = await buildIssue(cli.issue);
   const { html, subject, preheader, issuePath } = issue;
   const issueName = basename(issuePath, extname(issuePath));
 
   const source = readFileSync(issuePath, "utf8");
-  if (/\bTODO\b/.test(source)) problems.push("The issue source still has a TODO.");
-  if (/["']lorem-ipsum["']/.test(source)) problems.push("The issue source imports lorem-ipsum (placeholder copy).");
+  if (/\bTODO\b/.test(source)) placeholder.push("The issue source still has a TODO.");
+  if (/["']lorem-ipsum["']/.test(source)) placeholder.push("The issue source imports lorem-ipsum (placeholder copy).");
   if (!html.includes("{{{RESEND_UNSUBSCRIBE_URL}}}")) problems.push("The rendered email has no unsubscribe link.");
   // Card alt comes from the post's thumbnailAlt. A missing attribute is a template
   // bug. An empty one marks the image decorative, which a post may choose, so it
