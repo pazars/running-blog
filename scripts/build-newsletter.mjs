@@ -32,7 +32,7 @@ try {
     ? resolve(cli.out)
     : join(root, "newsletters/out", `${basename(issuePath, extname(issuePath))}.html`);
   mkdirSync(dirname(outPath), { recursive: true });
-  writeFileSync(outPath, html);
+  writeFileSync(outPath, html, "utf8");
 
   console.log(`Wrote ${outPath} (${(Buffer.byteLength(html) / 1024).toFixed(1)} KB HTML)`);
   console.log(`Subject:   ${subject}`);
