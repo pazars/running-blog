@@ -170,7 +170,7 @@ That key reaches every audience, and a branch can edit `wrangler.toml` and the
 scripts, so the audiences are kept apart by settings a branch can't change: in CI
 the script refuses any audience but the environment's `NEWSLETTER_AUDIENCE_ID`, and
 `test` can only use `newsletter-preview`. A test send also refuses a preview
-audience of more than 5 contacts.
+audience of more than 1 contact (it is only Dāvis).
 `newsletter-preview` allows `test` and `main`; `newsletter-production` has a
 required reviewer and only allows `main`. In Cloudflare Zero Trust, a self-hosted
 Access application for `test.running-blog-6fg.pages.dev/_astro/` with a Bypass

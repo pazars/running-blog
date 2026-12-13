@@ -60,8 +60,8 @@ import { buildIssue, checkUrls, contentHash, parseCli, root, siteOrigin } from "
 const USAGE =
   "npm run newsletter:send -- newsletters/<issue>.mjs [--send] [--production] [--asset-origin=https://...] [--wait=<seconds>] [--unreleased] [--skip-if-sent] [--yes]";
 const WAIT_STEP_MS = 20_000;
-// Test sends refuse a preview audience bigger than this (see the recipients check).
-const MAX_PREVIEW_RECIPIENTS = 5;
+// The preview audience is exactly one address, Dāvis. Test sends refuse more.
+const MAX_PREVIEW_RECIPIENTS = 1;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const bail = (msg, detail) => {
@@ -247,12 +247,12 @@ if (broken.length) {
       broken.join("\n  "),
   );
 }
-// The preview audience is a handful of test addresses. More than that means the
-// preview id points at a real list, so a "test" would reach subscribers.
+// More contacts than MAX_PREVIEW_RECIPIENTS means the preview id points at a real
+// list, so a "test" would reach subscribers.
 if (!production && recipients.length > MAX_PREVIEW_RECIPIENTS) {
   bail(
     `The preview audience has ${recipients.length} subscribed contacts (max ${MAX_PREVIEW_RECIPIENTS}). ` +
-      "That looks like a real list, not test addresses. Refusing to send a test.",
+      "That looks like a real list, not the test address. Refusing to send a test.",
   );
 }
 if (recipients.length === 0) {
