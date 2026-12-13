@@ -33,7 +33,9 @@
 //
 // Guards, both targets: both audience ids must be UUIDs and differ, Resend must
 // report the intended audience on the created draft, and you must pass --send AND
-// confirm. Production adds:
+// confirm. In CI the audience must also equal the environment's pinned
+// NEWSLETTER_AUDIENCE_ID (optional locally; checked when set). A test refuses a
+// preview audience of more than MAX_PREVIEW_RECIPIENTS contacts. Production adds:
 //   - a test of the exact same content (subject, preheader, HTML) must already have
 //     been SENT to the preview audience. Test broadcasts carry a hash of that content
 //     in their name, and Resend's broadcast list is the record, so there is no
@@ -58,6 +60,8 @@ import { buildIssue, checkUrls, contentHash, parseCli, root, siteOrigin } from "
 const USAGE =
   "npm run newsletter:send -- newsletters/<issue>.mjs [--send] [--production] [--asset-origin=https://...] [--wait=<seconds>] [--unreleased] [--skip-if-sent] [--yes]";
 const WAIT_STEP_MS = 20_000;
+// Test sends refuse a preview audience bigger than this (see the recipients check).
+const MAX_PREVIEW_RECIPIENTS = 5;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const bail = (msg, detail) => {
@@ -121,6 +125,20 @@ if (previewAudienceId.toLowerCase() === prodAudienceId.toLowerCase()) {
 const table = production ? "vars" : "env.preview.vars";
 const target = production ? "PRODUCTION" : "PREVIEW";
 const audienceId = production ? prodAudienceId : previewAudienceId;
+// In CI the branch's own wrangler.toml (and this script) could be edited on a
+// branch, so the audience is also pinned in the GitHub environment, which a branch
+// can't change: newsletter-preview holds the preview id, newsletter-production the
+// production id. A mismatch, or no pin at all, refuses to run.
+const pinned = process.env.NEWSLETTER_AUDIENCE_ID;
+if (process.env.GITHUB_ACTIONS === "true" && !pinned) {
+  bail("NEWSLETTER_AUDIENCE_ID is not set: CI sends need the environment's pinned audience.");
+}
+if (pinned !== undefined && pinned.toLowerCase() !== audienceId.toLowerCase()) {
+  bail(
+    `The ${target.toLowerCase()} audience from wrangler.toml (${audienceId}) isn't the one this ` +
+      `environment allows (NEWSLETTER_AUDIENCE_ID=${pinned}). Refusing to run.`,
+  );
+}
 const from = wranglerTable(table).RESEND_FROM;
 if (!from) bail(`No RESEND_FROM in wrangler.toml [${table}].`);
 
@@ -227,6 +245,14 @@ if (broken.length) {
     `\nThese URLs don't work for a mail client (not on production yet? images need a ` +
       `public host - deploy first, or --asset-origin=<public host>):\n  ` +
       broken.join("\n  "),
+  );
+}
+// The preview audience is a handful of test addresses. More than that means the
+// preview id points at a real list, so a "test" would reach subscribers.
+if (!production && recipients.length > MAX_PREVIEW_RECIPIENTS) {
+  bail(
+    `The preview audience has ${recipients.length} subscribed contacts (max ${MAX_PREVIEW_RECIPIENTS}). ` +
+      "That looks like a real list, not test addresses. Refusing to send a test.",
   );
 }
 if (recipients.length === 0) {

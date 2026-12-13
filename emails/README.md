@@ -162,7 +162,15 @@ already went to production into a no-op. A by-hand run sends only with `deliver`
 ticked, and only `main` ever sends to production.
 
 Setup: environments `newsletter-preview` and `newsletter-production`, each with the
-secret `RESEND_BROADCAST_API_KEY` (a sending key, not the CI test key).
+secret `RESEND_BROADCAST_API_KEY` (one full-access key, the same value in both; not
+the CI test key) and the variable `NEWSLETTER_AUDIENCE_ID`, set to that
+environment's audience.
+
+That key reaches every audience, and a branch can edit `wrangler.toml` and the
+scripts, so the audiences are kept apart by settings a branch can't change: in CI
+the script refuses any audience but the environment's `NEWSLETTER_AUDIENCE_ID`, and
+`test` can only use `newsletter-preview`. A test send also refuses a preview
+audience of more than 5 contacts.
 `newsletter-preview` allows `test` and `main`; `newsletter-production` has a
 required reviewer and only allows `main`. In Cloudflare Zero Trust, a self-hosted
 Access application for `test.running-blog-6fg.pages.dev/_astro/` with a Bypass
