@@ -22,8 +22,9 @@ name: Newsletter
 # `--skip-if-sent` makes re-runs on an issue that already went out a no-op.
 #
 # Setup (once): environments `newsletter-preview` and `newsletter-production`, each
-# with secret RESEND_BROADCAST_API_KEY (a full-access Resend key, not the CI test
-# key). `newsletter-preview` allows branches test and main; `newsletter-production`
+# with secret RESEND_BROADCAST_API_KEY (one full-access Resend key, the same value in
+# both; not the CI test key) and variable NEWSLETTER_AUDIENCE_ID (that environment's
+# audience: the key reaches every audience, so this pin is what keeps them apart). `newsletter-preview` allows branches test and main; `newsletter-production`
 # needs a required reviewer and allows only main. Cloudflare Access: a Bypass
 # (Everyone) application for test.running-blog-6fg.pages.dev/_astro/.
 
@@ -160,6 +161,8 @@ jobs:
         env:
           ISSUE: ${{ matrix.issue.file }}
           RESEND_API_KEY: ${{ secrets.RESEND_BROADCAST_API_KEY }}
+          # Pinned per environment; the script refuses any other audience.
+          NEWSLETTER_AUDIENCE_ID: ${{ vars.NEWSLETTER_AUDIENCE_ID }}
       # Before the merge: images from the test preview, site links checked against
       # the build. This content hash never matches production's, so it can't
       # satisfy the production guard; main sends its own test.
@@ -170,6 +173,8 @@ jobs:
         env:
           ISSUE: ${{ matrix.issue.file }}
           RESEND_API_KEY: ${{ secrets.RESEND_BROADCAST_API_KEY }}
+          # Pinned per environment; the script refuses any other audience.
+          NEWSLETTER_AUDIENCE_ID: ${{ vars.NEWSLETTER_AUDIENCE_ID }}
 
   production-send:
     needs: [detect, test-send]
@@ -198,3 +203,5 @@ jobs:
         env:
           ISSUE: ${{ matrix.issue.file }}
           RESEND_API_KEY: ${{ secrets.RESEND_BROADCAST_API_KEY }}
+          # Pinned per environment; the script refuses any other audience.
+          NEWSLETTER_AUDIENCE_ID: ${{ vars.NEWSLETTER_AUDIENCE_ID }}
