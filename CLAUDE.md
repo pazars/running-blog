@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 Personal blog and portfolio for Dāvis Pazars (trail runner, programmer). Static
-Astro 6 site (Zod 4, Vite 7, Node 22.12+) on Cloudflare Pages, plus Pages
+Astro 7 site (Zod 4, Node 22.23.4+) on Cloudflare Pages, plus Pages
 Functions for view counts (D1) and the newsletter (Resend). Bilingual: Latvian
 at the root, English under `/en/`. `README.md` covers setup and workflows.
 
