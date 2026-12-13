@@ -43,8 +43,8 @@ export async function ogShareImage(
 
 /**
  * Newsletter card image: the share image's crop, re-encoded small for email.
- * 760px wide is ~1.5x the 492px card slot in emails/newsletter/post.html: still
- * crisp on high-DPI screens at roughly half the bytes of a full 2x. JPEG because
+ * 760px wide is ~1.3x the 598px card slot in emails/newsletter/post.html: a bit
+ * under full high-DPI sharpness, at well under half the bytes of a full 2x. JPEG because
  * WebP/AVIF don't render in every mail client; mozjpeg is enabled for all JPEGs
  * in astro.config.mjs. Weight matters more here than on the site (every
  * subscriber downloads every image on open), hence the low quality. Absolute URL:
