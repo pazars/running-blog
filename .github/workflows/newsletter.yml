@@ -113,9 +113,12 @@ jobs:
       - run: npm ci
       # Emits dist/newsletter-cards.json and the email-sized card images.
       - run: npm run build
-      - run: npm run newsletter:check -- "$ISSUE"
+      # Placeholder copy (TODO, lorem-ipsum) only warns on test, so drafts get a
+      # test email; on main it fails, which blocks both sends.
+      - run: npm run newsletter:check -- "$ISSUE" $PLACEHOLDERS
         env:
           ISSUE: ${{ matrix.issue.file }}
+          PLACEHOLDERS: ${{ github.ref == 'refs/heads/test' && '--allow-placeholders' || '' }}
 
       # The rendered email to look at, plus the cards it was built from. The send jobs
       # reuse these cards, so the test and production sends render byte-identical HTML.
