@@ -4,15 +4,17 @@ name: Newsletter
 #
 #   every run      -> the full CI (ci.yml: build, type checks, tests) runs first, and
 #                     nothing is sent unless it passes.
-#   push to test   -> check each added or changed issue against this branch's build.
-#                     Nothing is sent: the branch's posts aren't on production yet, so
-#                     their images and links can't work in a mail client.
+#   push to test   -> check each added or changed issue against this branch's build,
+#                     then send a TEST to the preview audience for review before
+#                     merging. Images load from the test branch preview, whose
+#                     /_astro/* path bypasses Cloudflare Access (PREVIEW_ASSET_ORIGIN).
+#                     Post links point at production and only work after the merge.
+#                     Never sends to subscribers.
 #   push to main   -> check, then wait for Cloudflare Pages to deploy (the email's
 #                     images and links answer on production), then send a TEST to the
 #                     preview audience, then, after a required reviewer approves the
 #                     `newsletter-production` environment, send to subscribers.
-#   manual run     -> same, for one named issue; delivery only from main and only
-#                     with `deliver` ticked.
+#   manual run     -> same, for one named issue; sends only with `deliver` ticked.
 #
 # Guards live in scripts/send-newsletter.mjs and still apply in CI: production needs a
 # sent test of the same content hash and refuses a second production send. The
@@ -21,8 +23,9 @@ name: Newsletter
 #
 # Setup (once): environments `newsletter-preview` and `newsletter-production`, each
 # with secret RESEND_BROADCAST_API_KEY (a full-access Resend key, not the CI test
-# key). `newsletter-production` needs a required reviewer and the deployment branch
-# rule `main`.
+# key). `newsletter-preview` allows branches test and main; `newsletter-production`
+# needs a required reviewer and allows only main. Cloudflare Access: a Bypass
+# (Everyone) application for test.running-blog-6fg.pages.dev/_astro/.
 
 on:
   push:
@@ -35,13 +38,17 @@ on:
         required: true
         type: string
       deliver:
-        description: "Send it (main only): test to the preview audience, then production after approval"
+        description: "Send it: a test to the preview audience; on main, then production after approval"
         required: false
         type: boolean
         default: false
 
 permissions:
   contents: read
+
+env:
+  # Public host for the test branch's card images (see the Access note above).
+  PREVIEW_ASSET_ORIGIN: https://test.running-blog-6fg.pages.dev
 
 # Never cancel a run that may be sending; queue the next one instead.
 concurrency:
@@ -111,6 +118,7 @@ jobs:
 
       # The rendered email to look at, plus the cards it was built from. The send jobs
       # reuse these cards, so the test and production sends render byte-identical HTML.
+      # The pages are for the test branch's send, which checks site links against them.
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -118,13 +126,14 @@ jobs:
           path: |
             newsletters/out/${{ matrix.issue.name }}.html
             dist/newsletter-cards.json
+            dist/**/*.html
           if-no-files-found: ignore
           retention-days: 30
 
   test-send:
     needs: [ci, detect, check]
     if: >-
-      github.ref == 'refs/heads/main' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test') &&
       (github.event_name == 'push' || inputs.deliver)
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -144,15 +153,28 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: newsletter-${{ matrix.issue.name }}
-      # --wait: Cloudflare Pages builds main on its own; poll until the card images
-      # and post links answer on production (up to 30 minutes).
-      - run: npm run newsletter:send -- "$ISSUE" --send --yes --skip-if-sent --wait=1800
+      # --wait: Cloudflare Pages builds each branch on its own; poll until the card
+      # images (and on main the post links) answer (up to 30 minutes).
+      - if: github.ref == 'refs/heads/main'
+        run: npm run newsletter:send -- "$ISSUE" --send --yes --skip-if-sent --wait=1800
+        env:
+          ISSUE: ${{ matrix.issue.file }}
+          RESEND_API_KEY: ${{ secrets.RESEND_BROADCAST_API_KEY }}
+      # Before the merge: images from the test preview, site links checked against
+      # the build. This content hash never matches production's, so it can't
+      # satisfy the production guard; main sends its own test.
+      - if: github.ref == 'refs/heads/test'
+        run: >-
+          npm run newsletter:send -- "$ISSUE" --send --yes --skip-if-sent --wait=1800
+          --unreleased --asset-origin="$PREVIEW_ASSET_ORIGIN"
         env:
           ISSUE: ${{ matrix.issue.file }}
           RESEND_API_KEY: ${{ secrets.RESEND_BROADCAST_API_KEY }}
 
   production-send:
     needs: [detect, test-send]
+    # test-send also runs on test; production never does.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Required reviewer: check the test email in the inbox, then approve.

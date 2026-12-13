@@ -77,6 +77,7 @@ npm run newsletter:build -- newsletters/<issue>.mjs          # -> newsletters/ou
 npm run newsletter:check -- newsletters/<issue>.mjs          # CI checks, no Resend key
 npm run newsletter:send -- newsletters/<issue>.mjs                       # checks only, sends nothing
 npm run newsletter:send -- newsletters/<issue>.mjs --send                # test send to the preview audience
+npm run newsletter:send -- newsletters/<issue>.mjs --send --unreleased --asset-origin=https://test.running-blog-6fg.pages.dev   # same, before the posts are on production
 npm run newsletter:send -- newsletters/<issue>.mjs --production          # production checks, sends nothing
 npm run newsletter:send -- newsletters/<issue>.mjs --production --send   # send to subscribers
 ```
@@ -142,7 +143,13 @@ test also removes that address from the real list.
 - **Every run:** the full CI (`ci.yml`), then `npm run newsletter:check` per issue.
   The check needs no Resend key. Site URLs are looked up in `dist/`, so it works
   before the posts are deployed. The rendered HTML is attached to the run.
-- **`test`:** checks only. Nothing is sent.
+- **`test`:** after the checks, a test send to the preview audience, so you can
+  review the email before merging. Card images load from the test branch preview
+  (`test.running-blog-6fg.pages.dev`), whose `/_astro/` path bypasses Cloudflare
+  Access; the pages stay protected. Links to the site are checked against `dist/`
+  (`--unreleased`) and only work once the posts are on production. This test
+  doesn't count for the production guard, because its image URLs give it a
+  different content hash.
 - **`main`:** after the checks, a test send to the preview audience, waiting up to
   30 minutes for Cloudflare Pages to serve the images and links. Then the production
   send, which waits for a reviewer to approve the `newsletter-production`
@@ -151,12 +158,15 @@ test also removes that address from the real list.
 The send guards above still apply. In CI, the environment approval replaces the
 typed confirmation (`--yes`, refused outside GitHub Actions and, with
 `--production`, outside `main`). `--skip-if-sent` turns a re-run on an issue that
-already went to production into a no-op. A by-hand run sends only from `main` and
-only with `deliver` ticked.
+already went to production into a no-op. A by-hand run sends only with `deliver`
+ticked, and only `main` ever sends to production.
 
 Setup: environments `newsletter-preview` and `newsletter-production`, each with the
 secret `RESEND_BROADCAST_API_KEY` (a sending key, not the CI test key).
-`newsletter-production` has a required reviewer and only allows `main`.
+`newsletter-preview` allows `test` and `main`; `newsletter-production` has a
+required reviewer and only allows `main`. In Cloudflare Zero Trust, a self-hosted
+Access application for `test.running-blog-6fg.pages.dev/_astro/` with a Bypass
+policy (include Everyone) makes the test branch's images public.
 
 ### Validation
 
